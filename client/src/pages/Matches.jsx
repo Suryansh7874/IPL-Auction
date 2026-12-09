@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { downloadJson } from '../utils/export.js';
 
 const sc = (s) =>
   s ? `${s.runs}/${s.wkts} (${s.overs})` : 'Yet to play';
@@ -204,6 +205,18 @@ export default function Matches({ session, tick }) {
                   <span className="match-number">
                     MATCH {String(playedMatches.length - index).padStart(2, '0')}
                   </span>
+                  <button
+                    type="button"
+                    className="topbar-logout"
+                    onClick={() =>
+                      downloadJson(
+                        `${(m.teamA.shortName || 'A').toLowerCase()}-vs-${(m.teamB.shortName || 'B').toLowerCase()}-scorecard.json`,
+                        m
+                      )
+                    }
+                  >
+                    Export JSON
+                  </button>
                 </div>
 
                 <div className="match-scoreboard">

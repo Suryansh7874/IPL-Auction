@@ -50,6 +50,12 @@ app.use('/api/matches', require('./routes/matches'));
 
 app.use('/api/tournaments', require('./routes/tournaments'));
 
+app.post('/api/client-errors', (req, res) => {
+  const { type = 'error', message = 'Unknown client error', source, line } = req.body || {};
+  console.error('[CLIENT_ERROR]', { type, message, source, line });
+  res.status(204).end();
+});
+
 // Aakhri safety net
 app.use((err, req, res, _next) => {
   logger.error({ err }, 'Unhandled route error');
@@ -58,6 +64,15 @@ app.use((err, req, res, _next) => {
 
 const server = http.createServer(app);
 auction.init(server);
+
+process.on('unhandledRejection', (err) => {
+  console.error('[UNHANDLED_REJECTION]', err);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[UNCAUGHT_EXCEPTION]', err);
+  process.exit(1);
+});
 
 const PORT = process.env.PORT || 5000;
 

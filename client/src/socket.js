@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
-import { clearSession } from './api.js';
+import { getSession, clearSession } from './api.js';
 
 const SOCKET_URL = new URL(import.meta.env.VITE_API_URL || 'http://localhost:5000/api').origin;
 
@@ -14,6 +14,7 @@ export function useAuction() {
   useEffect(() => {
     const s = io(SOCKET_URL, {
       withCredentials: true,
+      auth: (cb) => cb({ token: getSession()?.token }),
       transports: ['websocket', 'polling'],
     });
     setSocket(s);

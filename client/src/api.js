@@ -16,13 +16,15 @@ export function clearSession() {
   sessionStorage.removeItem('session');
 }
 
-// JSON bhejta hai aur httpOnly cookie credentials include karta hai
+// JSON bhejta hai aur httpOnly cookie + Bearer fallback bhejta hai
 export async function api(path, options = {}) {
+  const session = getSession();
   const res = await fetch(API + path, {
     ...options,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });

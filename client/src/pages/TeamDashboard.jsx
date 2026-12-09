@@ -1,11 +1,35 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import LiveCard, { fmt } from '../components/LiveCard.jsx';
+import ConfettiBurst from '../components/ConfettiBurst.jsx';
+import { isMuted, setMuted, playBidSound, playSoldSound } from '../utils/sound.js';
+import { downloadCsv } from '../utils/export.js';
 
 export default function TeamDashboard({ session, auction }) {
   const { state, error, tick, socket, connected } = auction;
   const [team, setTeam] = useState(null);
+  const [muted, setMutedState] = useState(() => isMuted());
+  const [confettiKey, setConfettiKey] = useState('');
+  const prevBidRef = useRef(null);
+  const prevResultRef = useRef(null);
+
+  useEffect(() => {
+    if (state?.currentBid && prevBidRef.current !== null && state.currentBid > prevBidRef.current) {
+      playBidSound();
+    }
+    prevBidRef.current = state?.currentBid ?? null;
+  }, [state?.currentBid]);
+
+  useEffect(() => {
+    const res = state?.lastResult;
+    const key = res ? `${res.type}-${res.playerName || ''}-${res.price || ''}-${res.teamName || ''}` : '';
+    if (res?.type === 'sold' && key && key !== prevResultRef.current) {
+      playSoldSound();
+      setConfettiKey(key);
+    }
+    prevResultRef.current = key;
+  }, [state?.lastResult]);
 
   useEffect(() => {
     api('/teams')
@@ -54,13 +78,42 @@ export default function TeamDashboard({ session, auction }) {
 
   return (
     <div className="team-auction-page">
+      <ConfettiBurst triggerKey={confettiKey} />
       <div className="team-welcome">
         <div>
           <span className="eyebrow">FRANCHISE CONTROL CENTER</span>
           <h2>{team?.name || session.username}</h2>
           <p>Track your squad and compete for the best players.</p>
         </div>
-        <span className="team-member-tag">TEAM CONSOLE</span>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {team?.squad?.length > 0 && (
+            <button
+              type="button"
+              className="topbar-logout"
+              onClick={() =>
+                downloadCsv(
+                  `${(team.shortName || team.name || 'squad').toLowerCase()}-squad.csv`,
+                  ['Name', 'Role', 'Nationality', 'Sold Price (Lakh)', 'Overall'],
+                  team.squad.map((p) => [p.name, p.role, p.nationality, p.soldPrice ?? p.basePrice, p.overall])
+                )
+              }
+            >
+              Export Squad
+            </button>
+          )}
+          <button
+            type="button"
+            className="topbar-logout"
+            onClick={() => {
+              const next = !muted;
+              setMuted(next);
+              setMutedState(next);
+            }}
+          >
+            {muted ? 'Sound: Off' : 'Sound: On'}
+          </button>
+          <span className="team-member-tag">TEAM CONSOLE</span>
+        </div>
       </div>
 
       {error && (

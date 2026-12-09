@@ -12,7 +12,7 @@ const router = express.Router();
 
 const COOKIE_OPTIONS = {
   httpOnly: true,
-  sameSite: 'lax',
+  sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
   secure: process.env.NODE_ENV === 'production',
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
@@ -49,8 +49,9 @@ router.post('/login', loginLimiter, validate(loginSchema), async (req, res) => {
   const ok = await bcrypt.compare(password, user ? user.passwordHash : DUMMY_HASH);
   if (!user || !ok) return res.status(400).json({ message: 'Wrong username or password' });
 
-  res.cookie('token', signToken(user), COOKIE_OPTIONS);
-  res.json({ role: user.role, username: user.username, team: user.team });
+  const token = signToken(user);
+  res.cookie('token', token, COOKIE_OPTIONS);
+  res.json({ token, role: user.role, username: user.username, team: user.team });
 });
 
 // POST /api/auth/logout
@@ -82,8 +83,9 @@ router.post('/change-password', requireAuth, loginLimiter, validate(changePasswo
   user.passwordHash = await bcrypt.hash(String(newPassword), 10);
   user.tokenVersion += 1; // purane tokens bekaar
   await user.save();
-  res.cookie('token', signToken(user), COOKIE_OPTIONS);
-  res.json({ message: 'Password changed' });
+  const token = signToken(user);
+  res.cookie('token', token, COOKIE_OPTIONS);
+  res.json({ token, message: 'Password changed' });
 });
 
 module.exports = router;
