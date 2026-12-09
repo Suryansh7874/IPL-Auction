@@ -23,6 +23,7 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const mongoose = require('mongoose');
 const auction = require('./auction');
+const logger = require('./utils/logger');
 
 
 const app = express();
@@ -33,7 +34,13 @@ app.use(cookieParser());
 app.use(express.json({ limit: '100kb' }));
 app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/health', (req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(dbReady ? 200 : 503).json({
+    ok: dbReady,
+    db: dbReady ? 'connected' : 'disconnected',
+  });
+});
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/users'));
 app.use('/api/players', require('./routes/players'));
@@ -44,8 +51,8 @@ app.use('/api/matches', require('./routes/matches'));
 app.use('/api/tournaments', require('./routes/tournaments'));
 
 // Aakhri safety net
-app.use((err, req, res, next) => {
-  console.error(err);
+app.use((err, req, res, _next) => {
+  logger.error({ err }, 'Unhandled route error');
   res.status(500).json({ message: 'Server error' });
 });
 
@@ -57,11 +64,31 @@ const PORT = process.env.PORT || 5000;
 mongoose
   .connect(process.env.MONGO_URI)
   .then(async () => {
-    console.log('MongoDB connected');
+    logger.info('MongoDB connected');
     await auction.restore(); // saved auction wapas load karo
-    server.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+    server.listen(PORT, () => logger.info({ port: PORT }, 'Server running'));
   })
   .catch((err) => {
-    console.error('Startup failed:', err.message);
+    logger.error({ err }, 'Startup failed');
     process.exit(1);
   });
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'Shutting down gracefully');
+  try {
+    await auction.close();
+    await new Promise((resolve) => server.close(resolve));
+    await mongoose.disconnect();
+    logger.info('Shutdown complete');
+    process.exit(0);
+  } catch (err) {
+    logger.error({ err }, 'Error during shutdown');
+    process.exit(1);
+  }
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

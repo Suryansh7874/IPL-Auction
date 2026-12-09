@@ -1,16 +1,17 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import Login from './pages/Login.jsx';
-import Players from './pages/Players.jsx';
-import TeamDashboard from './pages/TeamDashboard.jsx';
-import AdminDashboard from './pages/AdminDashboard.jsx';
-import Lineup from './pages/Lineup.jsx';
-import Matches from './pages/Matches.jsx';
-import Account from './pages/Account.jsx';
-import AdminUsers from './pages/AdminUsers.jsx';
 import { useAuction } from './socket.js';
 import { api, getSession, saveSession, clearSession } from './api.js';
-import Tournament from './pages/Tournament.jsx';
+
+const Players = lazy(() => import('./pages/Players.jsx'));
+const TeamDashboard = lazy(() => import('./pages/TeamDashboard.jsx'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard.jsx'));
+const Lineup = lazy(() => import('./pages/Lineup.jsx'));
+const Matches = lazy(() => import('./pages/Matches.jsx'));
+const Account = lazy(() => import('./pages/Account.jsx'));
+const AdminUsers = lazy(() => import('./pages/AdminUsers.jsx'));
+const Tournament = lazy(() => import('./pages/Tournament.jsx'));
 
 const NAV_ICONS = {
   auction: '◈',
@@ -135,24 +136,26 @@ function Main({ session, logout, onSession }) {
         </header>
 
         <main className="page-content">
-          {tab === 'players' && <Players />}
-          {tab === 'lineup' && !isAdmin && <Lineup session={session} />}
-          {tab === 'matches' && (
-            <Matches session={session} tick={auction.tick} />
-          )}
-          {tab === 'tournament' && (
-            <Tournament session={session} tick={auction.tick} />
-          )}
-          {tab === 'users' && isAdmin && <AdminUsers />}
-          {tab === 'account' && (
-            <Account session={session} onSession={onSession} />
-          )}
-          {tab === 'auction' &&
-            (isAdmin ? (
-              <AdminDashboard auction={auction} />
-            ) : (
-              <TeamDashboard session={session} auction={auction} />
-            ))}
+          <Suspense fallback={<div className="page-loading">Loading...</div>}>
+            {tab === 'players' && <Players />}
+            {tab === 'lineup' && !isAdmin && <Lineup session={session} />}
+            {tab === 'matches' && (
+              <Matches session={session} tick={auction.tick} />
+            )}
+            {tab === 'tournament' && (
+              <Tournament session={session} tick={auction.tick} />
+            )}
+            {tab === 'users' && isAdmin && <AdminUsers />}
+            {tab === 'account' && (
+              <Account session={session} onSession={onSession} />
+            )}
+            {tab === 'auction' &&
+              (isAdmin ? (
+                <AdminDashboard auction={auction} />
+              ) : (
+                <TeamDashboard session={session} auction={auction} />
+              ))}
+          </Suspense>
         </main>
       </div>
     </div>

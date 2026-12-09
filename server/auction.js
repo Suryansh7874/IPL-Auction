@@ -287,4 +287,15 @@ function init(httpServer) {
   });
 }
 
-module.exports = { init, restore, emitRefresh };
+async function close() {
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  await persist();
+  if (io) {
+    await new Promise((resolve) => io.close(resolve));
+  }
+}
+
+module.exports = { init, restore, emitRefresh, close };
