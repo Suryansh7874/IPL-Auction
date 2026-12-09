@@ -1880,6 +1880,10 @@ td {
   border-color: rgba(255, 191, 92, 0.25);
 }
 
+.admin-action-button.fill {
+  border-color: rgba(120, 170, 255, 0.35);
+}
+
 .admin-action-icon {
   display: grid;
   place-items: center;
@@ -1901,6 +1905,10 @@ td {
 
 .admin-action-button.reset .admin-action-icon {
   color: #ffcc7a;
+}
+
+.admin-action-button.fill .admin-action-icon {
+  color: #9ec1ff;
 }
 
 .admin-action-button strong,

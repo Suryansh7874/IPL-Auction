@@ -106,6 +106,181 @@ function emitRefresh() {
   if (io) io.emit('refresh');
 }
 
+// Squads should have these roles before auto-fill chases the best rating.
+const ROLE_MINIMUMS = [
+  ['WK', 1],
+  ['BAT', 3],
+  ['BOWL', 3],
+  ['AR', 2],
+];
+const DEFAULT_SQUAD_TARGET = 15;
+let autoFillRunning = false;
+
+function publicError(message) {
+  const err = new Error(message);
+  err.expose = true;
+  return err;
+}
+
+function countRoles(squad) {
+  const counts = { WK: 0, BAT: 0, BOWL: 0, AR: 0 };
+  for (const player of squad) {
+    if (counts[player.role] != null) counts[player.role] += 1;
+  }
+  return counts;
+}
+
+function overseasInSquad(squad) {
+  return squad.filter((player) => player.nationality !== 'India').length;
+}
+
+function teamCanTake(team, player, targetSize) {
+  if (team.squad.length >= targetSize || team.squad.length >= MAX_SQUAD) return false;
+  if (team.purse < player.basePrice) return false;
+  if (player.nationality !== 'India' && overseasInSquad(team.squad) >= MAX_OVERSEAS) {
+    return false;
+  }
+  return true;
+}
+
+// Pool is already sorted best-first, so the first match is the best eligible player.
+function choosePlayer(team, pool, targetSize) {
+  const counts = countRoles(team.squad);
+  for (const [role, minimum] of ROLE_MINIMUMS) {
+    if (counts[role] >= minimum) continue;
+    const match = pool.find(
+      (player) => player.role === role && teamCanTake(team, player, targetSize)
+    );
+    if (match) return match;
+  }
+  return pool.find((player) => teamCanTake(team, player, targetSize)) || null;
+}
+
+// Sells unsold players at base price until each selected team reaches targetSize.
+async function autoFillTeams(payload = {}) {
+  if (state.status === 'live') {
+    throw publicError('A player is live. Wait until they are sold or unsold.');
+  }
+  if (autoFillRunning) throw publicError('Auto-fill is already running.');
+
+  let targetSize = Number(payload.targetSize);
+  if (!Number.isInteger(targetSize)) targetSize = DEFAULT_SQUAD_TARGET;
+  targetSize = Math.min(MAX_SQUAD, Math.max(1, targetSize));
+
+  const requestedIds = Array.isArray(payload.teamIds)
+    ? payload.teamIds.map(String)
+    : null;
+
+  autoFillRunning = true;
+  try {
+    const allTeams = await Team.find()
+      .sort({ shortName: 1 })
+      .populate('squad', 'role nationality')
+      .lean();
+    const teams = requestedIds
+      ? allTeams.filter((team) => requestedIds.includes(String(team._id)))
+      : allTeams;
+    if (!teams.length) throw publicError('No teams matched that request.');
+
+    const pool = await Player.find({
+  status: { $in: ['available', 'unsold'] }
+})
+      .sort({ overall: -1, basePrice: 1, name: 1 })
+      .lean();
+
+    if (state.status === 'live') {
+      throw publicError('A player went live. Auto-fill was cancelled.');
+    }
+
+    for (const team of teams) {
+      team.squad = (team.squad || []).filter(Boolean);
+    }
+
+    const summaryRows = new Map(
+      teams.map((team) => [
+        String(team._id),
+        {
+          shortName: team.shortName,
+          originalSize: team.squad.length,
+          added: 0,
+          squadSize: team.squad.length,
+          purse: team.purse,
+        },
+      ])
+    );
+
+    // One player per team per pass, so the best ratings are shared.
+    const plan = [];
+    let assignedSomeone = true;
+    while (assignedSomeone) {
+      assignedSomeone = false;
+      for (const team of teams) {
+        const player = choosePlayer(team, pool, targetSize);
+        if (!player) continue;
+        pool.splice(pool.indexOf(player), 1);
+        team.squad.push(player);
+        team.purse -= player.basePrice;
+        plan.push({ team, player });
+        assignedSomeone = true;
+      }
+    }
+
+    if (state.status === 'live') {
+      throw publicError('A player went live. Auto-fill was cancelled.');
+    }
+
+    let assigned = 0;
+    for (const { team, player } of plan) {
+      const playerUpdate = await Player.updateOne(
+  {
+    _id: player._id,
+    status: { $in: ['available', 'unsold'] }
+  },
+  {
+    status: 'sold',
+    soldTo: team._id,
+    soldPrice: player.basePrice
+  }
+);
+      if (playerUpdate.modifiedCount !== 1) continue;
+
+      await Team.updateOne(
+        { _id: team._id },
+        { $inc: { purse: -player.basePrice }, $push: { squad: player._id } }
+      );
+
+      const row = summaryRows.get(String(team._id));
+      row.added += 1;
+      row.squadSize += 1;
+      row.purse -= player.basePrice;
+      assigned += 1;
+    }
+
+    return {
+      targetSize,
+      assigned,
+      teams: teams.map((team) => {
+        const row = summaryRows.get(String(team._id));
+        let reason = null;
+        if (row.added === 0) {
+          reason = row.originalSize >= targetSize
+            ? 'Already at target'
+            : 'No eligible unsold player';
+        }
+        return {
+          shortName: row.shortName,
+          added: row.added,
+          squadSize: row.squadSize,
+          purse: row.purse,
+          reason,
+        };
+      }),
+    };
+  } finally {
+    autoFillRunning = false;
+  }
+}
+
 function startTimer(seconds = BID_SECONDS) {
   clearTimeout(timer);
   state.endsAt = Date.now() + seconds * 1000;
@@ -255,6 +430,18 @@ function init(httpServer) {
       if (!isAdmin()) return;
       await Player.updateMany({ status: 'unsold' }, { status: 'available' });
       emitRefresh();
+    });
+
+    socket.on('admin:autofill', async (payload) => {
+      if (!isAdmin()) return fail('Only an admin can do this');
+      try {
+        const summary = await autoFillTeams(payload || {});
+        socket.emit('autofill:done', summary);
+        if (summary.assigned > 0) emitRefresh();
+      } catch (err) {
+        console.error('auto-fill failed:', err.message);
+        fail(err.expose ? err.message : 'Auto-fill failed');
+      }
     });
 
     socket.on('admin:end', () => {

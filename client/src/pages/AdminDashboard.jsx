@@ -8,6 +8,7 @@ export default function AdminDashboard({ auction }) {
   const [teams, setTeams] = useState([]);
   const [unsold, setUnsold] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [filling, setFilling] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -39,6 +40,38 @@ export default function AdminDashboard({ auction }) {
     };
   }, [tick]);
 
+  useEffect(() => {
+    if (!socket) return undefined;
+
+    const onDone = (summary) => {
+      setFilling(false);
+      const gained = (summary?.teams || []).filter((team) => team.added > 0);
+      if (!summary?.assigned || gained.length === 0) {
+        window.alert(
+          'No players were assigned. Squads may already have 15 players, or no unsold player fit the purse and overseas limits.'
+        );
+        return;
+      }
+
+      const lines = gained.map(
+        (team) =>
+          `${team.shortName}: +${team.added} players, squad ${team.squadSize}, purse ${fmt(team.purse)}`
+      );
+      window.alert(
+        `Auto-fill sold ${summary.assigned} unsold player(s) at base price (target ${summary.targetSize}).\n\n${lines.join('\n')}`
+      );
+    };
+
+    const onError = () => setFilling(false);
+
+    socket.on('autofill:done', onDone);
+    socket.on('error_msg', onError);
+    return () => {
+      socket.off('autofill:done', onDone);
+      socket.off('error_msg', onError);
+    };
+  }, [socket]);
+
   const emitAction = (event, message) => {
     if (!socket?.connected) {
       window.alert('Auction server is reconnecting. Please try again.');
@@ -47,6 +80,23 @@ export default function AdminDashboard({ auction }) {
 
     if (message && !window.confirm(message)) return;
     socket.emit(event);
+  };
+
+  const autoFillSquads = () => {
+    if (!socket?.connected) {
+      window.alert('Auction server is reconnecting. Please try again.');
+      return;
+    }
+    if (state?.status === 'live') {
+      window.alert('Wait until the current player is sold or unsold.');
+      return;
+    }
+    const confirmed = window.confirm(
+      'Auto-fill every squad up to 15 players? Unsold players are sold at their base price. Restart the auction if you want to undo this.'
+    );
+    if (!confirmed) return;
+    setFilling(true);
+    socket.emit('admin:autofill', { targetSize: 15 });
   };
 
   const totalPlayers = teams.reduce(
@@ -150,6 +200,18 @@ export default function AdminDashboard({ auction }) {
           </button>
 
           <button
+            className="admin-action-button fill"
+            disabled={!socket?.connected || state?.status === 'live' || filling}
+            onClick={autoFillSquads}
+          >
+            <span className="admin-action-icon">＋</span>
+            <span>
+              <strong>{filling ? 'Filling squads…' : 'Auto-fill squads'}</strong>
+              <small>Sell unsold players at base price, up to 15</small>
+            </span>
+          </button>
+
+          <button
             className="admin-action-button danger"
             disabled={!socket?.connected || state?.ended}
             onClick={() =>
@@ -185,6 +247,7 @@ export default function AdminDashboard({ auction }) {
         </div>
 
         <p className="admin-control-note">
+          Auto-fill sells unsold players at base price until each squad has 15. It stays off while a player is live.
           Restarting may reset auction progress. Use it only when you intend to begin again.
         </p>
       </section>
