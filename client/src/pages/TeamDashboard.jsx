@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import LiveCard, { fmt } from '../components/LiveCard.jsx';
 
 export default function TeamDashboard({ session, auction }) {
-  const { state, error, tick, socket } = auction;
+  const { state, error, tick, socket, connected } = auction;
   const [team, setTeam] = useState(null);
 
   useEffect(() => {
@@ -15,16 +15,24 @@ export default function TeamDashboard({ session, auction }) {
       .catch(() => setTeam(null));
   }, [tick, session.team]);
 
+  const overseas = team
+    ? team.squad.filter((p) => p.nationality !== 'India').length
+    : 0;
+  const squadFull = team ? team.squad.length >= 25 : false;
+  const overseasFull =
+    team && state?.player?.nationality !== 'India' ? overseas >= 8 : false;
+  const insufficientPurse =
+    team && state?.nextBid ? team.purse < state.nextBid : false;
+
   const iAmLeading = state?.leader?.teamId === session.team;
   const canBid =
     state?.status === 'live' &&
     !state?.ended &&
     !iAmLeading &&
-    Boolean(socket?.connected);
-
-  const overseas = team
-    ? team.squad.filter((p) => p.nationality !== 'India').length
-    : 0;
+    connected &&
+    !squadFull &&
+    !overseasFull &&
+    !insufficientPurse;
 
   const bidLabel = state?.ended
     ? 'AUCTION ENDED'
@@ -32,11 +40,17 @@ export default function TeamDashboard({ session, auction }) {
       ? 'WAITING FOR AUCTION'
       : iAmLeading
         ? 'YOU ARE THE HIGHEST BIDDER'
-        : !socket?.connected
+        : !connected
           ? 'RECONNECTING...'
-          : state?.nextBid
-            ? `BID ${fmt(state.nextBid)}`
-            : 'PLACE BID';
+          : squadFull
+            ? 'SQUAD FULL (25/25)'
+            : overseasFull
+              ? 'MAX OVERSEAS (8/8)'
+              : insufficientPurse
+                ? 'INSUFFICIENT PURSE'
+                : state?.nextBid
+                  ? `BID ${fmt(state.nextBid)}`
+                  : 'PLACE BID';
 
   return (
     <div className="team-auction-page">

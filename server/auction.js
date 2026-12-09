@@ -164,14 +164,24 @@ async function finishPlayer() {
   emitRefresh();
 }
 
+function getCookie(cookieHeader, name) {
+  if (!cookieHeader) return null;
+  const match = cookieHeader.split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
+}
+
 // ---------- Socket server ----------
 function init(httpServer) {
-  io = new Server(httpServer, { cors: { origin: process.env.CLIENT_URL } });
+  io = new Server(httpServer, {
+    cors: { origin: process.env.CLIENT_URL, credentials: true },
+  });
 
   // Sirf logged-in aur valid users connect kar sakte hain
   io.use(async (socket, next) => {
     try {
-      socket.user = await authenticate(socket.handshake.auth?.token);
+      const token =
+        getCookie(socket.handshake.headers?.cookie, 'token') || socket.handshake.auth?.token;
+      socket.user = await authenticate(token);
       next();
     } catch (err) {
       next(new Error(err.message === 'Session expired' ? 'Session expired' : 'Not logged in'));

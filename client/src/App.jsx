@@ -1,5 +1,5 @@
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Login from './pages/Login.jsx';
 import Players from './pages/Players.jsx';
 import TeamDashboard from './pages/TeamDashboard.jsx';
@@ -9,7 +9,7 @@ import Matches from './pages/Matches.jsx';
 import Account from './pages/Account.jsx';
 import AdminUsers from './pages/AdminUsers.jsx';
 import { useAuction } from './socket.js';
-import { getSession, saveSession, clearSession } from './api.js';
+import { api, getSession, saveSession, clearSession } from './api.js';
 import Tournament from './pages/Tournament.jsx';
 
 const NAV_ICONS = {
@@ -22,9 +22,13 @@ const NAV_ICONS = {
   account: '⚙',
 };
 
+function getTabFromPath(tabs) {
+  const path = window.location.pathname.replace(/^\/+/, '').split('/')[0];
+  return tabs.some(([key]) => key === path) ? path : 'auction';
+}
+
 function Main({ session, logout, onSession }) {
   const auction = useAuction();
-  const [tab, setTab] = useState('auction');
   const isAdmin = session.role === 'admin';
 
   const tabs = [
@@ -36,6 +40,22 @@ function Main({ session, logout, onSession }) {
     ...(isAdmin ? [['users', 'Users']] : []),
     ['account', 'Account'],
   ];
+
+  const [tab, setTab] = useState(() => getTabFromPath(tabs));
+
+  useEffect(() => {
+    const onPopState = () => setTab(getTabFromPath(tabs));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isAdmin]);
+
+  const navigate = (key) => {
+    setTab(key);
+    const nextPath = `/${key}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, '', nextPath);
+    }
+  };
   
   const pageTitles = {
     auction: isAdmin ? 'Auction Control Room' : 'Live Auction Arena',
@@ -69,7 +89,7 @@ function Main({ session, logout, onSession }) {
               key={key}
               type="button"
               className={`nav-item ${tab === key ? 'selected' : ''}`}
-              onClick={() => setTab(key)}
+              onClick={() => navigate(key)}
             >
               <span className="nav-number">
                 {String(index + 1).padStart(2, '0')}
@@ -151,6 +171,7 @@ export default function App() {
     <Main
       session={session}
       logout={() => {
+        api('/auth/logout', { method: 'POST' }).catch(() => {});
         clearSession();
         setSession(null);
       }}
