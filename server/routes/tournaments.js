@@ -128,9 +128,11 @@ async function playFixture(t, fixture) {
 // GET /api/tournaments/teams
 router.get('/teams', requireAuth, async (req, res) => {
   try {
-    const teams = await Team.find()
-      .select('name shortName')
-      .sort({ shortName: 1 });
+    const teams = await Team.find({
+    status: { $ne: 'disqualified' },
+  })
+    .select('name shortName')
+    .sort({ shortName: 1 });
 
     res.json(teams);
   } catch (err) {
@@ -211,10 +213,27 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
     }
 
     // Fetch only selected teams
-    const teams = await Team.find({
-      _id: { $in: uniqueIds },
-    }).sort({ shortName: 1 });
+   const teams = await Team.find({
+    _id: { $in: uniqueIds },
+  }).sort({ shortName: 1 });
 
+  if (teams.length !== uniqueIds.length) {
+    return res.status(400).json({
+      message: 'One or more selected teams do not exist',
+    });
+  }
+
+  const disqualifiedTeams = teams.filter(
+    (team) => team.status === 'disqualified'
+  );
+
+  if (disqualifiedTeams.length > 0) {
+    return res.status(403).json({
+      message: `Disqualified teams cannot participate: ${
+        disqualifiedTeams.map((team) => team.shortName).join(', ')
+      }`,
+    });
+  }
     if (teams.length !== uniqueIds.length) {
       return res.status(400).json({
         message: 'One or more selected teams do not exist',

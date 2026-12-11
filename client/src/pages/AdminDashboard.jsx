@@ -9,6 +9,8 @@ export default function AdminDashboard({ auction }) {
   const [unsold, setUnsold] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filling, setFilling] = useState(false);
+  const [updatingTeamId, setUpdatingTeamId] = useState(null);
+  const [disqualificationReasons, setDisqualificationReasons] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -98,6 +100,59 @@ export default function AdminDashboard({ auction }) {
     setFilling(true);
     socket.emit('admin:autofill', { targetSize: 15 });
   };
+  const updateTeamDisqualification = async (team) => {
+  const isDisqualified = team.status === 'disqualified';
+
+  let reason = '';
+
+  if (!isDisqualified) {
+    reason = (disqualificationReasons[team._id] || '').trim();
+
+    if (!reason) {
+      window.alert('Please enter a reason for disqualification.');
+      return;
+    }
+
+    if (!window.confirm(`Disqualify ${team.name}? This action will change its team status.`)) {
+      return;
+    }
+  } else {
+    if (!window.confirm(`Reinstate ${team.name}?`)) {
+      return;
+    }
+  }
+
+  setUpdatingTeamId(team._id);
+
+  try {
+    const data = await api(`/teams/${team._id}/disqualification`, {
+      method: 'PATCH',
+      body: {
+        action: isDisqualified ? 'reinstate' : 'disqualify',
+        ...(reason ? { reason } : {}),
+      },
+    });
+
+    setTeams((currentTeams) =>
+      currentTeams.map((item) =>
+        item._id === team._id
+          ? { ...item, ...data.team }
+          : item
+      )
+    );
+
+    setDisqualificationReasons((current) => ({
+      ...current,
+      [team._id]: '',
+    }));
+
+    window.alert(data.message || 'Team status updated successfully.');
+  } catch (err) {
+    window.alert(err.message || 'Failed to update team status.');
+  } finally {
+    setUpdatingTeamId(null);
+  }
+};
 
   const totalPlayers = teams.reduce(
     (total, team) => total + (team.squad?.length || 0),
@@ -318,6 +373,101 @@ export default function AdminDashboard({ auction }) {
                     <span>Overseas players</span>
                     <strong>{overseas}/8</strong>
                   </div>
+                  <div
+  style={{
+    marginTop: '18px',
+    paddingTop: '16px',
+    borderTop: '1px solid rgba(255,255,255,0.1)',
+  }}
+>
+  <div
+    style={{
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: '10px',
+      marginBottom: '12px',
+    }}
+  >
+    <strong style={{ fontSize: '13px' }}>
+      Team status
+    </strong>
+
+    <span
+      style={{
+        fontSize: '11px',
+        fontWeight: 700,
+        padding: '5px 10px',
+        borderRadius: '20px',
+        color: team.status === 'disqualified' ? '#ff7777' : '#65dba0',
+        background:
+          team.status === 'disqualified'
+            ? 'rgba(255,70,70,0.12)'
+            : 'rgba(60,210,130,0.12)',
+      }}
+    >
+      {team.status === 'disqualified' ? 'DISQUALIFIED' : 'ACTIVE'}
+    </span>
+  </div>
+
+  {team.status === 'disqualified' ? (
+    <>
+      <p style={{ fontSize: '12px', color: '#ff9999', marginBottom: '12px' }}>
+        Reason: {team.disqualificationReason || 'Not specified'}
+      </p>
+
+      {team.disqualifiedAt && (
+        <p style={{ fontSize: '11px', opacity: 0.65, marginBottom: '12px' }}>
+          Disqualified: {new Date(team.disqualifiedAt).toLocaleString()}
+        </p>
+      )}
+
+      <button
+        className="admin-action-button"
+        style={{ width: '100%', justifyContent: 'center' }}
+        disabled={updatingTeamId === team._id}
+        onClick={() => updateTeamDisqualification(team)}
+      >
+        {updatingTeamId === team._id ? 'Processing...' : 'Reinstate Team'}
+      </button>
+    </>
+  ) : (
+    <>
+      <input
+        type="text"
+        placeholder="Enter disqualification reason..."
+        value={disqualificationReasons[team._id] || ''}
+        onChange={(e) =>
+          setDisqualificationReasons((current) => ({
+            ...current,
+            [team._id]: e.target.value,
+          }))
+        }
+        disabled={updatingTeamId === team._id}
+        style={{
+          width: '100%',
+          boxSizing: 'border-box',
+          padding: '10px 12px',
+          marginBottom: '10px',
+          borderRadius: '8px',
+          border: '1px solid rgba(255,255,255,0.15)',
+          background: 'rgba(255,255,255,0.05)',
+          color: 'inherit',
+          fontSize: '12px',
+        }}
+      />
+
+      <button
+        className="admin-action-button danger"
+        style={{ width: '100%', justifyContent: 'center' }}
+        disabled={updatingTeamId === team._id}
+        onClick={() => updateTeamDisqualification(team)}
+      >
+        {updatingTeamId === team._id ? 'Processing...' : 'Disqualify Team'}
+      </button>
+    </>
+  )}
+</div>
 
                   {squad.length > 0 && (
                     <details className="admin-roster-details">

@@ -177,10 +177,19 @@ async function autoFillTeams(payload = {}) {
       .sort({ shortName: 1 })
       .populate('squad', 'role nationality')
       .lean();
+    // Disqualified teams must never receive players through auto-fill.
+    // Missing status is treated as active for older database records.
+    const eligibleTeams = allTeams.filter(
+      (team) => team.status !== 'disqualified'
+    );
+
     const teams = requestedIds
-      ? allTeams.filter((team) => requestedIds.includes(String(team._id)))
-      : allTeams;
-    if (!teams.length) throw publicError('No teams matched that request.');
+      ? eligibleTeams.filter((team) => requestedIds.includes(String(team._id)))
+      : eligibleTeams;
+
+    if (!teams.length) {
+      throw publicError('No active teams matched that request.');
+    }if (!teams.length) throw publicError('No teams matched that request.');
 
     const pool = await Player.find({
   status: { $in: ['available', 'unsold'] }
@@ -230,24 +239,48 @@ async function autoFillTeams(payload = {}) {
     }
 
     let assigned = 0;
-    for (const { team, player } of plan) {
-      const playerUpdate = await Player.updateOne(
-  {
-    _id: player._id,
-    status: { $in: ['available', 'unsold'] }
-  },
-  {
-    status: 'sold',
-    soldTo: team._id,
-    soldPrice: player.basePrice
-  }
-);
-      if (playerUpdate.modifiedCount !== 1) continue;
 
-      await Team.updateOne(
-        { _id: team._id },
-        { $inc: { purse: -player.basePrice }, $push: { squad: player._id } }
+    for (const { team, player } of plan) {
+      // First reserve the player slot only if the team is still eligible.
+      const teamUpdate = await Team.updateOne(
+        {
+          _id: team._id,
+          status: { $ne: 'disqualified' },
+        },
+        {
+          $inc: { purse: -player.basePrice },
+          $push: { squad: player._id },
+        }
       );
+
+      if (teamUpdate.modifiedCount !== 1) continue;
+
+      // Then mark the player as sold only if still available/unsold.
+      const playerUpdate = await Player.updateOne(
+        {
+          _id: player._id,
+          status: { $in: ['available', 'unsold'] },
+        },
+        {
+          $set: {
+            status: 'sold',
+            soldTo: team._id,
+            soldPrice: player.basePrice,
+          },
+        }
+      );
+
+      // Roll back the team update if the player could not be sold.
+      if (playerUpdate.modifiedCount !== 1) {
+        await Team.updateOne(
+          { _id: team._id },
+          {
+            $inc: { purse: player.basePrice },
+            $pull: { squad: player._id },
+          }
+        );
+        continue;
+      }
 
       const row = summaryRows.get(String(team._id));
       row.added += 1;
@@ -321,13 +354,70 @@ async function finishPlayer() {
 
   try {
     // Dobara process na ho (restart ke baad double sale se bachne ke liye)
+    // Prevent duplicate processing and verify the player is still available.
     const fresh = await Player.findById(p._id).select('status');
+
     if (fresh && fresh.status === 'available') {
       if (leader) {
-        await Player.findByIdAndUpdate(p._id, { status: 'sold', soldTo: leader.teamId, soldPrice: price });
-        await Team.findByIdAndUpdate(leader.teamId, { $inc: { purse: -price }, $push: { squad: p._id } });
+        // Only update a team that is not disqualified.
+        const teamUpdate = await Team.updateOne(
+          {
+            _id: leader.teamId,
+            status: { $ne: 'disqualified' },
+          },
+          {
+            $inc: { purse: -price },
+            $push: { squad: p._id },
+          }
+        );
+
+        if (teamUpdate.modifiedCount === 1) {
+          const playerUpdate = await Player.updateOne(
+            { _id: p._id, status: 'available' },
+            {
+              $set: {
+                status: 'sold',
+                soldTo: leader.teamId,
+                soldPrice: price,
+              },
+            }
+          );
+
+          if (playerUpdate.modifiedCount !== 1) {
+            // Roll back if the player was no longer available.
+            await Team.updateOne(
+              { _id: leader.teamId },
+              {
+                $inc: { purse: price },
+                $pull: { squad: p._id },
+              }
+            );
+          } else {
+            state.lastResult = {
+              type: 'sold',
+              player: p.name,
+              team: leader.name,
+              price,
+            };
+          }
+        } else {
+          // Leading team was disqualified before the sale completed.
+          await Player.updateOne(
+            { _id: p._id, status: 'available' },
+            { $set: { status: 'unsold' } }
+          );
+
+          state.lastResult = {
+            type: 'unsold',
+            player: p.name,
+            reason: 'Leading team was disqualified',
+          };
+        }
       } else {
-        await Player.findByIdAndUpdate(p._id, { status: 'unsold' });
+        await Player.updateOne(
+          { _id: p._id, status: 'available' },
+          { $set: { status: 'unsold' } }
+        );
       }
     }
   } catch (err) {
@@ -382,7 +472,12 @@ function init(httpServer) {
       const amount = nextBidAmount();
       const version = state.version;
       const team = await Team.findById(socket.user.team).populate('squad', 'nationality');
+
       if (!team) return fail('Team not found');
+
+      if (team.status === 'disqualified') {
+        return fail('Your team is disqualified and cannot participate in the auction');
+      }
 
       // DB padhte waqt kisi aur ki bid aa gayi ho ya time khatam ho gaya ho
       if (state.status !== 'live' || state.version !== version) return fail('Too late, try again');
