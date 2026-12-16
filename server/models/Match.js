@@ -39,6 +39,7 @@ const matchSchema = new mongoose.Schema(
     tossWinner: { type: ObjectId, ref: 'Team', default: null },
     tossDecision: { type: String, enum: ['bat', 'bowl', null], default: null },
     currentInnings: { type: Number, default: 1 },
+    totalOvers: { type: Number, default: 20, min: 1, max: 20 },
     target: { type: Number, default: null },
     batFirst: String, // 'A' or 'B'
     scoreA: score,

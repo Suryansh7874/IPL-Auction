@@ -118,6 +118,7 @@ router.post('/init', requireAuth, requireAdmin, async (req, res) => {
       teamB,
       tossWinner,
       tossDecision,
+      totalOvers = 20,
       repAId,
       repBId,
     } = req.body;
@@ -165,6 +166,7 @@ router.post('/init', requireAuth, requireAdmin, async (req, res) => {
       lineupB: lB,
       tossWinnerId: tossWinner,
       tossDecision,
+      totalOvers,
     });
 
     const representatives = {
@@ -181,6 +183,7 @@ router.post('/init', requireAuth, requireAdmin, async (req, res) => {
       tossWinner,
       tossDecision,
       currentInnings: 1,
+      totalOvers: engineState.totalOvers,
       batFirst: engineState.batFirst,
       scoreA: { runs: 0, wkts: 0, overs: '0.0' },
       scoreB: { runs: 0, wkts: 0, overs: '0.0' },

@@ -1,6 +1,14 @@
 const MAX_OVERS = 20;
-const MAX_LEGAL_BALLS = MAX_OVERS * 6;
 const MAX_WICKETS = 10;
+
+function getMatchOversLimit(state) {
+  const o = Number(state?.totalOvers);
+  return Number.isInteger(o) && o >= 1 && o <= 20 ? o : MAX_OVERS;
+}
+
+function getMaxBowlerOvers(totalOvers) {
+  return Math.ceil(totalOvers / 5);
+}
 
 const VALID_RUNS = new Set([0, 1, 2, 3, 4, 6]);
 const VALID_EXTRAS = new Set(['none', 'wide', 'noball', 'bye', 'legbye']);
@@ -128,10 +136,15 @@ function createInitialMatchState({
   lineupB,
   tossWinnerId,
   tossDecision,
+  totalOvers = 20,
   strikerId = null,
   nonStrikerId = null,
   openingBowlerId = null,
 }) {
+  const oversInt = Number(totalOvers);
+  if (!Number.isInteger(oversInt) || oversInt < 1 || oversInt > 20) {
+    throw new MatchEngineError('totalOvers must be an integer between 1 and 20');
+  }
   const tAId = String(teamA._id);
   const tBId = String(teamB._id);
   const tossId = String(tossWinnerId);
@@ -165,6 +178,7 @@ function createInitialMatchState({
   return {
     status: initialStatus,
     currentInnings: 1,
+    totalOvers: oversInt,
     batFirst: batFirstSide,
     target: null,
     winnerSide: null,
@@ -372,9 +386,10 @@ function processDelivery(rawState, input) {
   }
 
   // Innings / Match completion check
+  const maxLegalBalls = getMatchOversLimit(state) * 6;
   const targetReached = state.currentInnings === 2 && inn.runs >= state.target;
   const inningsEnded =
-    inn.wickets >= MAX_WICKETS || inn.legalBalls >= MAX_LEGAL_BALLS || targetReached;
+    inn.wickets >= MAX_WICKETS || inn.legalBalls >= maxLegalBalls || targetReached;
 
   if (inningsEnded) {
     inn.needsBatter = false;
@@ -458,6 +473,10 @@ function selectNextBowler(rawState, bowlerId) {
   if (!inn.bowlers[id]) throw new MatchEngineError('Bowler not found in bowling XI');
   if (inn.lastBowlerId && id === inn.lastBowlerId) {
     throw new MatchEngineError('Same bowler cannot bowl consecutive overs');
+  }
+  const maxBowlerBalls = getMaxBowlerOvers(getMatchOversLimit(state)) * 6;
+  if (inn.bowlers[id].legalBalls >= maxBowlerBalls) {
+    throw new MatchEngineError(`Bowler has reached maximum ${getMaxBowlerOvers(getMatchOversLimit(state))} over(s) limit`);
   }
 
   inn.currentBowlerId = id;
@@ -777,8 +796,9 @@ function pickAutonomousPlayers(rawState) {
 
   const innAfterBat = state.innings[state.currentInnings - 1];
   if (innAfterBat.needsBowler) {
+    const maxBowlerBalls = getMaxBowlerOvers(getMatchOversLimit(state)) * 6;
     const eligibleBowlers = Object.values(innAfterBat.bowlers)
-      .filter((b) => b.playerId !== innAfterBat.lastBowlerId)
+      .filter((b) => b.playerId !== innAfterBat.lastBowlerId && b.legalBalls < maxBowlerBalls)
       .sort((a, b) => (b.bowling || 60) - (a.bowling || 60));
     if (eligibleBowlers[0]) {
       state = selectNextBowler(state, eligibleBowlers[0].playerId);
@@ -791,7 +811,8 @@ function pickAutonomousPlayers(rawState) {
 function chooseAutonomousBattingAction(state, rng = Math.random) {
   const inn = state.innings[state.currentInnings - 1];
   const r = rng();
-  const ballsLeft = Math.max(1, 120 - inn.legalBalls);
+  const maxLegalBalls = getMatchOversLimit(state) * 6;
+  const ballsLeft = Math.max(1, maxLegalBalls - inn.legalBalls);
   const rrr =
     state.currentInnings === 2 && state.target
       ? ((state.target - inn.runs) / ballsLeft) * 6

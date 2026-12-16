@@ -205,8 +205,11 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
   const nonStriker = inn.nonStrikerId ? inn.batters[inn.nonStrikerId] : null;
   const bowler = inn.currentBowlerId ? inn.bowlers[inn.currentBowlerId] : null;
 
+  const totalOvers = matchState.totalOvers || 20;
+  const maxLegalBalls = totalOvers * 6;
+  const maxBowlerBalls = Math.ceil(totalOvers / 5) * 6;
   const crr = inn.legalBalls > 0 ? ((inn.runs / inn.legalBalls) * 6).toFixed(2) : '0.00';
-  const ballsRemaining = Math.max(0, 120 - inn.legalBalls);
+  const ballsRemaining = Math.max(0, maxLegalBalls - inn.legalBalls);
   const runsNeeded = matchState.target ? Math.max(0, matchState.target - inn.runs) : null;
   const rrr =
     matchState.currentInnings === 2 && ballsRemaining > 0 && runsNeeded !== null
@@ -218,7 +221,7 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
     (b) => !b.out && b.playerId !== inn.strikerId && b.playerId !== inn.nonStrikerId
   );
   const availableBowlers = Object.values(inn.bowlers).filter(
-    (b) => b.playerId !== inn.lastBowlerId
+    (b) => b.playerId !== inn.lastBowlerId && b.legalBalls < maxBowlerBalls
   );
 
   const isBattingRep = session?.role === 'team' && String(session?.team) === String(battingTeam.id);
@@ -254,7 +257,7 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
       {/* A. Match Header */}
       <header className="lmr-header">
         <div>
-          <span className="lmr-badge">T20 • INNINGS {matchState.currentInnings}</span>
+          <span className="lmr-badge">{totalOvers} OVERS • INNINGS {matchState.currentInnings}</span>
           <h2>
             {battingTeam.name} ({battingTeam.shortName}) vs {bowlingTeam.name} ({bowlingTeam.shortName})
           </h2>

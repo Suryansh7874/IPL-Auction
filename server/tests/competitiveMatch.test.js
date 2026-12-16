@@ -224,3 +224,53 @@ describe('Autoplay, Admin End Match & Complete Scorecard', () => {
     assert.throws(() => endMatchByAdmin(ended), MatchEngineError);
   });
 });
+
+
+describe('Custom Overs Selection (1-20)', () => {
+  it('defaults to 20 overs and rejects out-of-range overs', () => {
+    const def = createInitialMatchState({
+      teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+      teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+      lineupA: { players: makeXI('a') },
+      lineupB: { players: makeXI('b') },
+      tossWinnerId: 'teamA',
+      tossDecision: 'bat',
+    });
+    assert.equal(def.totalOvers, 20);
+
+    for (const bad of [0, 21, 5.5]) {
+      assert.throws(
+        () =>
+          createInitialMatchState({
+            teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+            teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+            lineupA: { players: makeXI('a') },
+            lineupB: { players: makeXI('b') },
+            tossWinnerId: 'teamA',
+            tossDecision: 'bat',
+            totalOvers: bad,
+          }),
+        MatchEngineError
+      );
+    }
+  });
+
+  it('completes a 5-over match via autoplay within 30 legal balls per innings and enforces 1-over bowler max', () => {
+    const initial = createInitialMatchState({
+      teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+      teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+      lineupA: { players: makeXI('a', 75, 65) },
+      lineupB: { players: makeXI('b', 70, 70) },
+      tossWinnerId: 'teamA',
+      tossDecision: 'bat',
+      totalOvers: 5,
+    });
+    const finalState = runMatchToCompletion(initial, () => 0.35);
+    assert.equal(finalState.status, 'completed');
+    assert.ok(finalState.innings[0].legalBalls <= 30);
+    assert.ok(finalState.innings[1].legalBalls <= 30);
+    for (const bw of Object.values(finalState.innings[0].bowlers)) {
+      assert.ok(bw.legalBalls <= 6);
+    }
+  });
+});

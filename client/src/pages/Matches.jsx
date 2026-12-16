@@ -18,6 +18,7 @@ export default function Matches({ session, tick }) {
   const [initOpen, setInitOpen] = useState(false);
   const [tossWinner, setTossWinner] = useState('');
   const [tossDecision, setTossDecision] = useState('bat');
+  const [totalOvers, setTotalOvers] = useState(20);
   const [initError, setInitError] = useState('');
   const [initializing, setInitializing] = useState(false);
   const [activeMatchId, setActiveMatchId] = useState(() => {
@@ -112,6 +113,7 @@ export default function Matches({ session, tick }) {
           teamB: b,
           tossWinner,
           tossDecision,
+          totalOvers: Number(totalOvers),
         },
       });
       setInitOpen(false);
@@ -271,6 +273,15 @@ export default function Matches({ session, tick }) {
                 <option value="bat">Bat</option>
                 <option value="bowl">Bowl</option>
               </select>
+              <label>Overs per Innings (1-20):</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={totalOvers}
+                onChange={(e) => setTotalOvers(e.target.value)}
+                style={{ width: '80px' }}
+              />
             </div>
 
             <p className="lmr-muted" style={{ margin: '8px 0' }}>
