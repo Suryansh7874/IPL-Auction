@@ -8,6 +8,12 @@ const {
   sanitizeEngineStateForClient,
   resolveDeliveryOutcome,
   authorizeDecision,
+  selectIncomingBatter,
+  selectNextBowler,
+  runMatchToCompletion,
+  stepAutonomousMatch,
+  computePotm,
+  endMatchByAdmin,
 } = require('../services/matchEngine');
 
 function makeXI(prefix, bat = 70, bowl = 70) {
@@ -123,5 +129,98 @@ describe('Representative Decision Authorization', () => {
     assert.equal(authorizeDecision(inn2Match, userA, 'bowling'), true);
     assert.throws(() => authorizeDecision(inn2Match, userA, 'batting'), MatchEngineError);
     assert.throws(() => authorizeDecision(inn2Match, userB, 'bowling'), MatchEngineError);
+  });
+});
+
+
+describe('Representative Opening & Saved XI Selection', () => {
+  it('starts in waiting_for_opening_players and transitions to live after openers + bowler are selected', () => {
+    let state = createInitialMatchState({
+      teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+      teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+      lineupA: { players: makeXI('a') },
+      lineupB: { players: makeXI('b') },
+      tossWinnerId: 'teamA',
+      tossDecision: 'bat',
+    });
+    assert.equal(state.status, 'waiting_for_opening_players');
+    state = selectIncomingBatter(state, 'a1');
+    assert.equal(state.status, 'waiting_for_opening_players');
+    state = selectIncomingBatter(state, 'a2');
+    assert.equal(state.status, 'waiting_for_opening_players');
+    state = selectNextBowler(state, 'b1');
+    assert.equal(state.status, 'live');
+  });
+
+  it('rejects players not in saved Playing XI and rejects incomplete lineups', () => {
+    assert.throws(
+      () =>
+        createInitialMatchState({
+          teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+          teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+          lineupA: { players: makeXI('a').slice(0, 10) },
+          lineupB: { players: makeXI('b') },
+          tossWinnerId: 'teamA',
+          tossDecision: 'bat',
+        }),
+      MatchEngineError
+    );
+
+    const state = createInitialMatchState({
+      teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+      teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+      lineupA: { players: makeXI('a') },
+      lineupB: { players: makeXI('b') },
+      tossWinnerId: 'teamA',
+      tossDecision: 'bat',
+    });
+    assert.throws(() => selectIncomingBatter(state, 'b1'), MatchEngineError);
+    assert.throws(() => selectNextBowler(state, 'a1'), MatchEngineError);
+  });
+});
+
+
+describe('Autoplay, Admin End Match & Complete Scorecard', () => {
+  it('runs a full match to completion from waiting_for_opening_players', () => {
+    const initial = createInitialMatchState({
+      teamA: { _id: 'teamA', name: 'Mumbai', shortName: 'MUM' },
+      teamB: { _id: 'teamB', name: 'Chennai', shortName: 'CHE' },
+      lineupA: { players: makeXI('a', 75, 65) },
+      lineupB: { players: makeXI('b', 70, 70) },
+      tossWinnerId: 'teamA',
+      tossDecision: 'bat',
+    });
+    const finalState = runMatchToCompletion(initial, () => 0.4);
+    assert.equal(finalState.status, 'completed');
+    assert.ok(finalState.innings[0].deliveries.length > 0);
+    assert.ok(finalState.innings[1].deliveries.length > 0);
+    assert.ok(computePotm(finalState) !== 'N/A');
+  });
+
+  it('preserves existing runs and wickets when autoplay steps from a partial innings', () => {
+    let state = setupCompetitiveMatch();
+    state = submitBattingDecision(state, 'userA', 'aggressive').state;
+    state = submitBowlingDecision(
+      state,
+      'userB',
+      { type: 'fast', line: 'outside_off', length: 'good_length' },
+      () => 0.72
+    ).state;
+    const prevRuns = state.innings[0].runs;
+    const prevDeliveries = state.innings[0].deliveries.length;
+
+    const next = stepAutonomousMatch(state, () => 0.3);
+    assert.ok(next.innings[0].runs >= prevRuns);
+    assert.equal(next.innings[0].deliveries.length, prevDeliveries + 1);
+  });
+
+  it('allows admin to end match at any point and blocks further deliveries', () => {
+    const state = setupCompetitiveMatch();
+    const ended = endMatchByAdmin(state);
+    assert.equal(ended.status, 'admin_ended');
+    assert.equal(ended.endedByAdmin, true);
+    assert.equal(ended.winnerSide, null);
+    assert.throws(() => submitBattingDecision(ended, 'userA', 'normal'), MatchEngineError);
+    assert.throws(() => endMatchByAdmin(ended), MatchEngineError);
   });
 });

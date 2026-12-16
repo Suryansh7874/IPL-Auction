@@ -81,6 +81,7 @@ mongoose
   .then(async () => {
     logger.info('MongoDB connected');
     await auction.restore(); // saved auction wapas load karo
+    await require('./routes/matches').restoreAutoplayMatches();
     server.listen(PORT, () => logger.info({ port: PORT }, 'Server running'));
   })
   .catch((err) => {

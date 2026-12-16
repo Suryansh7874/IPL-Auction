@@ -24,6 +24,7 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
   const [bowlLine, setBowlLine] = useState('outside_off');
   const [bowlLength, setBowlLength] = useState('good_length');
   const [activeTab, setActiveTab] = useState('live');
+  const [autoplayActive, setAutoplayActive] = useState(false);
 
   const fetchState = useCallback(async () => {
     try {
@@ -32,7 +33,11 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
         api(`/matches/${matchId}/scorecard`),
       ]);
       setMatchState(st.engineState);
+      setAutoplayActive(Boolean(st.autoplayActive || st.engineState?.autoplayActive));
       setScorecard(sc);
+      if (st.engineState?.status === 'completed' || st.engineState?.status === 'admin_ended') {
+        setActiveTab((prev) => (prev === 'live' ? 'scorecard' : prev));
+      }
       setError('');
     } catch (e) {
       setError(e.message || 'Failed to load match state');
@@ -104,8 +109,43 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
     }
   };
 
+  const startAutoplay = async () => {
+    if (!isAdmin || submitting || autoplayActive) return;
+    setSubmitting(true);
+    setError('');
+    try {
+      await api(`/matches/${matchId}/autoplay`, { method: 'POST' });
+      setAutoplayActive(true);
+      await fetchState();
+    } catch (e) {
+      setError(e.message || 'Failed to start autoplay');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const endMatch = async () => {
+    if (!isAdmin || submitting) return;
+    if (!window.confirm('End this match now? This will stop play and cannot be undone.')) {
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await api(`/matches/${matchId}/end`, { method: 'POST' });
+      setMatchState(res.engineState);
+      setAutoplayActive(false);
+      const sc = await api(`/matches/${matchId}/scorecard`);
+      setScorecard(sc);
+    } catch (e) {
+      setError(e.message || 'Failed to end match');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSelectBatter = async (batterId) => {
-    if (!isAdmin || submitting || !batterId) return;
+    if (!isBattingRep || submitting || !batterId) return;
     setSubmitting(true);
     setError('');
     try {
@@ -123,7 +163,7 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
   };
 
   const handleSelectBowler = async (bowlerId) => {
-    if (!isAdmin || submitting || !bowlerId) return;
+    if (!isBowlingRep || submitting || !bowlerId) return;
     setSubmitting(true);
     setError('');
     try {
@@ -220,14 +260,34 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
           </h2>
           {matchState.summary && <p className="lmr-result">{matchState.summary}</p>}
         </div>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          {isAdmin && (matchState.status === 'live' || matchState.status === 'paused') && (
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {isAdmin && matchState.status !== 'completed' && matchState.status !== 'admin_ended' && (
+            <>
+              <button
+                type="button"
+                className="lmr-back-btn"
+                disabled={submitting || autoplayActive}
+                onClick={startAutoplay}
+              >
+                {autoplayActive ? 'Autoplay Running...' : 'Autoplay Match'}
+              </button>
+              <button
+                type="button"
+                className="lmr-wicket-btn"
+                disabled={submitting}
+                onClick={endMatch}
+              >
+                End Match
+              </button>
+            </>
+          )}
+          {isAdmin && (matchState.status === 'live' || matchState.status === 'paused') && !autoplayActive && (
             <button type="button" className="lmr-back-btn" disabled={submitting} onClick={togglePause}>
               {matchState.status === 'paused' ? 'Resume Match' : 'Pause Match'}
             </button>
           )}
           <div className="lmr-status-pill" data-status={matchState.status}>
-            {matchState.status.replace('_', ' ').toUpperCase()}
+            {autoplayActive ? 'AUTOPLAY IN PROGRESS' : matchState.status.replace(/_/g, ' ').toUpperCase()}
           </div>
         </div>
       </header>
@@ -345,14 +405,16 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
             </section>
           </div>
 
-          {/* F. Batsman & Bowler Selection (Admin) */}
-          {isAdmin && (inn.needsBatter || inn.needsBowler) && matchState.status !== 'completed' && (
+          {/* F. Role-Based Batsman & Bowler Selection */}
+          {(inn.needsBatter || inn.needsBowler) && matchState.status !== 'completed' && (
             <section className="lmr-card lmr-selection">
-              {inn.needsBatter && (
+              {inn.needsBatter && isBattingRep && (
                 <div className="lmr-select-row">
-                  <label>Select Incoming Batter:</label>
+                  <label>
+                    {!inn.strikerId ? 'Select Striker (Saved XI):' : 'Select Non-Striker (Saved XI):'}
+                  </label>
                   <select
-                    defaultValue=""
+                    value=""
                     disabled={submitting}
                     onChange={(e) => handleSelectBatter(e.target.value)}
                   >
@@ -363,11 +425,17 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
                   </select>
                 </div>
               )}
-              {inn.needsBowler && (
+              {inn.needsBatter && !isBattingRep && (
+                <p className="lmr-muted">
+                  Waiting for {battingTeam.name} representative to select batter...
+                </p>
+              )}
+
+              {inn.needsBowler && isBowlingRep && (
                 <div className="lmr-select-row">
-                  <label>Select Next Bowler:</label>
+                  <label>Select Bowler (Saved XI):</label>
                   <select
-                    defaultValue=""
+                    value=""
                     disabled={submitting}
                     onChange={(e) => handleSelectBowler(e.target.value)}
                   >
@@ -377,6 +445,11 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
                     ))}
                   </select>
                 </div>
+              )}
+              {inn.needsBowler && !isBowlingRep && (
+                <p className="lmr-muted">
+                  Waiting for {bowlingTeam.name} representative to select bowler...
+                </p>
               )}
             </section>
           )}
@@ -467,7 +540,7 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
               </h4>
               <table className="lmr-table">
                 <thead>
-                  <tr><th>Batter</th><th>Status</th><th>R</th><th>B</th><th>4s</th><th>6s</th></tr>
+                  <tr><th>Batter</th><th>Status</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr>
                 </thead>
                 <tbody>
                   {Object.values(inning.batters || {})
@@ -480,10 +553,38 @@ export default function LiveMatchRoom({ matchId, session, tick, onBack }) {
                         <td>{b.balls}</td>
                         <td>{b.fours}</td>
                         <td>{b.sixes}</td>
+                        <td>{b.balls > 0 ? ((b.runs / b.balls) * 100).toFixed(1) : '0.0'}</td>
                       </tr>
                     ))}
                 </tbody>
               </table>
+
+              <h4 style={{ marginTop: '14px' }}>Bowling</h4>
+              <table className="lmr-table">
+                <thead>
+                  <tr><th>Bowler</th><th>O</th><th>M</th><th>R</th><th>W</th><th>WD</th><th>NB</th><th>ECON</th></tr>
+                </thead>
+                <tbody>
+                  {Object.values(inning.bowlers || {})
+                    .filter((bw) => bw.legalBalls > 0 || bw.wides > 0 || bw.noBalls > 0)
+                    .map((bw) => (
+                      <tr key={bw.playerId}>
+                        <td>{bw.name}</td>
+                        <td>{bw.overs}</td>
+                        <td>{bw.maidens}</td>
+                        <td>{bw.runsConceded}</td>
+                        <td><strong>{bw.wickets}</strong></td>
+                        <td>{bw.wides}</td>
+                        <td>{bw.noBalls}</td>
+                        <td>{bw.legalBalls > 0 ? ((bw.runsConceded / bw.legalBalls) * 6).toFixed(2) : '0.00'}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+
+              <p className="lmr-fow">
+                <strong>Extras:</strong> {inning.extras?.total || 0} (w {inning.extras?.wides || 0}, nb {inning.extras?.noBalls || 0}, b {inning.extras?.byes || 0}, lb {inning.extras?.legByes || 0})
+              </p>
               {inning.fallOfWickets?.length > 0 && (
                 <p className="lmr-fow">
                   <strong>Fall of Wickets:</strong>{' '}

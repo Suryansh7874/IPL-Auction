@@ -128,9 +128,9 @@ function createInitialMatchState({
   lineupB,
   tossWinnerId,
   tossDecision,
-  strikerId,
-  nonStrikerId,
-  openingBowlerId,
+  strikerId = null,
+  nonStrikerId = null,
+  openingBowlerId = null,
 }) {
   const tAId = String(teamA._id);
   const tBId = String(teamB._id);
@@ -142,6 +142,12 @@ function createInitialMatchState({
   if (tossDecision !== 'bat' && tossDecision !== 'bowl') {
     throw new MatchEngineError('Toss decision must be bat or bowl');
   }
+  if (!lineupA?.players || lineupA.players.length !== 11) {
+    throw new MatchEngineError(`${teamA.name} must have a saved Playing XI of exactly 11 players`);
+  }
+  if (!lineupB?.players || lineupB.players.length !== 11) {
+    throw new MatchEngineError(`${teamB.name} must have a saved Playing XI of exactly 11 players`);
+  }
 
   const batFirstSide =
     (tossId === tAId && tossDecision === 'bat') || (tossId === tBId && tossDecision === 'bowl')
@@ -151,21 +157,13 @@ function createInitialMatchState({
   const battingXI = batFirstSide === 'A' ? lineupA.players : lineupB.players;
   const bowlingXI = batFirstSide === 'A' ? lineupB.players : lineupA.players;
 
-  const batIds = new Set(battingXI.map((p) => String(p._id)));
-  const bowlIds = new Set(bowlingXI.map((p) => String(p._id)));
-
-  if (!batIds.has(String(strikerId)) || !batIds.has(String(nonStrikerId)) || String(strikerId) === String(nonStrikerId)) {
-    throw new MatchEngineError('Valid distinct opening batters from the batting XI are required');
-  }
-  if (!bowlIds.has(String(openingBowlerId))) {
-    throw new MatchEngineError('Opening bowler must be in the bowling XI');
-  }
-
   const innings1 = createInningsState(battingXI, bowlingXI, strikerId, nonStrikerId, openingBowlerId);
   const innings2 = createInningsState(bowlingXI, battingXI, null, null, null);
+  const initialStatus =
+    !innings1.needsBatter && !innings1.needsBowler ? 'live' : 'waiting_for_opening_players';
 
   return {
-    status: 'live',
+    status: initialStatus,
     currentInnings: 1,
     batFirst: batFirstSide,
     target: null,
@@ -408,6 +406,14 @@ function processDelivery(rawState, input) {
     }
   }
 
+  if (!inningsEnded) {
+    if (inn.needsBatter) {
+      state.status = 'waiting_for_next_batter';
+    } else if (inn.needsBowler) {
+      state.status = 'waiting_for_next_bowler';
+    }
+  }
+
   state.processedDeliveryIds.push(deliveryId);
   state.version += 1;
 
@@ -433,8 +439,10 @@ function selectIncomingBatter(rawState, batterId) {
   else throw new MatchEngineError('Both batting positions are already filled');
 
   inn.needsBatter = !inn.strikerId || !inn.nonStrikerId;
-  if (state.status === 'innings_break' && !inn.needsBatter && !inn.needsBowler) {
+  if (!inn.needsBatter && !inn.needsBowler) {
     state.status = 'live';
+  } else if (!inn.needsBatter && inn.needsBowler && state.status === 'waiting_for_next_batter') {
+    state.status = 'waiting_for_next_bowler';
   }
   state.version += 1;
   return state;
@@ -454,8 +462,10 @@ function selectNextBowler(rawState, bowlerId) {
 
   inn.currentBowlerId = id;
   inn.needsBowler = false;
-  if (state.status === 'innings_break' && !inn.needsBatter && !inn.needsBowler) {
+  if (!inn.needsBatter && !inn.needsBowler) {
     state.status = 'live';
+  } else if (inn.needsBatter && state.status === 'waiting_for_next_bowler') {
+    state.status = 'waiting_for_next_batter';
   }
   state.version += 1;
   return state;
@@ -744,4 +754,150 @@ function authorizeDecision(match, user, decisionRole) {
 module.exports = {
   ...module.exports,
   authorizeDecision,
+};
+
+
+function pickAutonomousPlayers(rawState) {
+  let state = cloneState(rawState);
+  const inn = state.innings[state.currentInnings - 1];
+
+  if (inn.needsBatter) {
+    const eligibleBatters = Object.values(inn.batters)
+      .filter((b) => !b.out && b.playerId !== inn.strikerId && b.playerId !== inn.nonStrikerId)
+      .sort((a, b) => (b.batting || 60) - (a.batting || 60));
+
+    if (!inn.strikerId && eligibleBatters[0]) {
+      state = selectIncomingBatter(state, eligibleBatters[0].playerId);
+    }
+    const updatedInn = state.innings[state.currentInnings - 1];
+    if (!updatedInn.nonStrikerId && eligibleBatters[1]) {
+      state = selectIncomingBatter(state, eligibleBatters[1].playerId);
+    }
+  }
+
+  const innAfterBat = state.innings[state.currentInnings - 1];
+  if (innAfterBat.needsBowler) {
+    const eligibleBowlers = Object.values(innAfterBat.bowlers)
+      .filter((b) => b.playerId !== innAfterBat.lastBowlerId)
+      .sort((a, b) => (b.bowling || 60) - (a.bowling || 60));
+    if (eligibleBowlers[0]) {
+      state = selectNextBowler(state, eligibleBowlers[0].playerId);
+    }
+  }
+
+  return state;
+}
+
+function chooseAutonomousBattingAction(state, rng = Math.random) {
+  const inn = state.innings[state.currentInnings - 1];
+  const r = rng();
+  const ballsLeft = Math.max(1, 120 - inn.legalBalls);
+  const rrr =
+    state.currentInnings === 2 && state.target
+      ? ((state.target - inn.runs) / ballsLeft) * 6
+      : 7.5;
+
+  if (inn.wickets >= 7 && rrr < 9) {
+    return r < 0.5 ? 'defensive' : 'normal';
+  }
+  if (rrr >= 10 || (inn.legalBalls >= 90 && inn.wickets < 6)) {
+    return r < 0.45 ? 'aggressive' : r < 0.8 ? 'lofted' : 'drive';
+  }
+  if (r < 0.15) return 'defensive';
+  if (r < 0.45) return 'normal';
+  if (r < 0.65) return 'drive';
+  if (r < 0.8) return 'sweep';
+  return 'aggressive';
+}
+
+function chooseAutonomousBowlingPlan(state, rng = Math.random) {
+  const inn = state.innings[state.currentInnings - 1];
+  const bowler = inn.bowlers[inn.currentBowlerId];
+  const type = (bowler?.bowling || 60) > 75 && rng() < 0.4 ? 'swing' : BOWLING_TYPES[Math.floor(rng() * BOWLING_TYPES.length)];
+  const line = BOWLING_LINES[Math.floor(rng() * BOWLING_LINES.length)];
+  const length = inn.legalBalls >= 96 && rng() < 0.5 ? 'yorker' : BOWLING_LENGTHS[Math.floor(rng() * BOWLING_LENGTHS.length)];
+  return { type, line, length };
+}
+
+function stepAutonomousMatch(rawState, rng = Math.random) {
+  let state = cloneState(rawState);
+  if (state.status === 'completed' || state.status === 'admin_ended') {
+    return state;
+  }
+
+  state = pickAutonomousPlayers(state);
+  if (state.status !== 'live') {
+    return state;
+  }
+
+  const inn = state.innings[state.currentInnings - 1];
+  const batter = inn.batters[inn.strikerId];
+  const bowler = inn.bowlers[inn.currentBowlerId];
+  const batAction = chooseAutonomousBattingAction(state, rng);
+  const bowlPlan = chooseAutonomousBowlingPlan(state, rng);
+
+  const outcome = resolveDeliveryOutcome(batAction, bowlPlan, batter, bowler, rng);
+  const deliveryId = state.pendingDelivery?.deliveryId || `auto-${Date.now()}-${state.version}`;
+  const { state: nextState } = processDelivery(state, { deliveryId, ...outcome });
+  nextState.pendingDelivery =
+    nextState.status === 'live' ? createPendingDelivery(nextState.version + 1) : null;
+  return nextState;
+}
+
+function runMatchToCompletion(rawState, rng = Math.random) {
+  let state = cloneState(rawState);
+  let guard = 0;
+  while (state.status !== 'completed' && state.status !== 'admin_ended' && guard < 400) {
+    state = stepAutonomousMatch(state, rng);
+    guard += 1;
+  }
+  return state;
+}
+
+function computePotm(state) {
+  let best = null;
+  let bestScore = -1;
+  for (const inn of state.innings || []) {
+    for (const b of Object.values(inn.batters || {})) {
+      const pts = (b.runs || 0) + (b.fours || 0) * 1 + (b.sixes || 0) * 2;
+      if (pts > bestScore) {
+        bestScore = pts;
+        best = b.name;
+      }
+    }
+    for (const bw of Object.values(inn.bowlers || {})) {
+      const pts = (bw.wickets || 0) * 25 + (bw.maidens || 0) * 5;
+      if (pts > bestScore) {
+        bestScore = pts;
+        best = bw.name;
+      }
+    }
+  }
+  return best || 'N/A';
+}
+
+function endMatchByAdmin(rawState) {
+  const state = cloneState(rawState);
+  if (state.status === 'completed' || state.status === 'admin_ended') {
+    throw new MatchEngineError(`Match is already ${state.status}`);
+  }
+  state.status = 'admin_ended';
+  state.autoplayActive = false;
+  state.endedByAdmin = true;
+  state.pendingDelivery = null;
+  state.winnerSide = null;
+  state.summary = 'Match ended by admin';
+  state.version += 1;
+  return state;
+}
+
+module.exports = {
+  ...module.exports,
+  pickAutonomousPlayers,
+  chooseAutonomousBattingAction,
+  chooseAutonomousBowlingPlan,
+  stepAutonomousMatch,
+  runMatchToCompletion,
+  computePotm,
+  endMatchByAdmin,
 };

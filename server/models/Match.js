@@ -11,9 +11,21 @@ const matchSchema = new mongoose.Schema(
     stage: { type: String, default: 'friendly' },
     status: {
       type: String,
-      enum: ['live', 'paused', 'innings_break', 'completed'],
+      enum: [
+        'waiting_for_opening_players',
+        'waiting_for_next_batter',
+        'waiting_for_next_bowler',
+        'live',
+        'autoplay',
+        'paused',
+        'innings_break',
+        'completed',
+        'admin_ended',
+      ],
       default: 'completed',
     },
+    autoplayActive: { type: Boolean, default: false },
+    endedByAdmin: { type: Boolean, default: false },
     representatives: {
       teamA: {
         userId: { type: ObjectId, ref: 'User', default: null },

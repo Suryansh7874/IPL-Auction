@@ -4,7 +4,6 @@ const Team = require('../models/Team');
 const User = require('../models/User');
 const Lineup = require('../models/Lineup');
 const Match = require('../models/Match');
-const { simulateMatch } = require('../utils/matchSim');
 const {
   MatchEngineError,
   createInitialMatchState,
@@ -14,7 +13,13 @@ const {
   submitBattingDecision,
   submitBowlingDecision,
   authorizeDecision,
+  stepAutonomousMatch,
+  computePotm,
+  endMatchByAdmin,
 } = require('../services/matchEngine');
+const { playMatch, UserError } = require('../services/playMatch');
+
+const activeAutoplayJobs = new Set();
 const { emitRefresh } = require('../auction');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 
@@ -68,40 +73,13 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
       });
     }
 
-    const [lA, lB] = await Promise.all([
-      Lineup.findOne({ team: teamA }).populate('players bowlers'),
-      Lineup.findOne({ team: teamB }).populate('players bowlers'),
-    ]);
-
-    if (!lA) {
-      return res.status(400).json({
-        message: `${tA.name} has not saved a lineup yet`,
-      });
-    }
-
-    if (!lB) {
-      return res.status(400).json({
-        message: `${tB.name} has not saved a lineup yet`,
-      });
-    }
-
-    const sim = simulateMatch(lA, lB, tA.name, tB.name);
-
-    const match = await Match.create({
-      teamA,
-      teamB,
-      batFirst: sim.batFirst,
-      scoreA: sim.scoreA,
-      scoreB: sim.scoreB,
-      winner: sim.winner === 'A' ? teamA : teamB,
-      summary: sim.summary,
-      potm: sim.potm,
-      ratings: sim.ratings,
-    });
-
+    const match = await playMatch(teamA, teamB);
     emitRefresh();
     res.status(201).json(match);
   } catch (error) {
+    if (error instanceof UserError) {
+      return res.status(400).json({ message: error.message });
+    }
     console.error('Create match error:', error);
     res.status(500).json({ message: 'Failed to simulate match' });
   }
@@ -140,9 +118,6 @@ router.post('/init', requireAuth, requireAdmin, async (req, res) => {
       teamB,
       tossWinner,
       tossDecision,
-      strikerId,
-      nonStrikerId,
-      openingBowlerId,
       repAId,
       repBId,
     } = req.body;
@@ -190,9 +165,6 @@ router.post('/init', requireAuth, requireAdmin, async (req, res) => {
       lineupB: lB,
       tossWinnerId: tossWinner,
       tossDecision,
-      strikerId,
-      nonStrikerId,
-      openingBowlerId,
     });
 
     const representatives = {
@@ -204,7 +176,7 @@ router.post('/init', requireAuth, requireAdmin, async (req, res) => {
     const match = await Match.create({
       teamA,
       teamB,
-      status: 'live',
+      status: engineState.status,
       representatives,
       tossWinner,
       tossDecision,
@@ -295,6 +267,8 @@ router.post('/:id/decision/batting', requireAuth, async (req, res) => {
   try {
     const match = await Match.findById(req.params.id);
     if (!match || !match.engineState) return res.status(404).json({ message: 'Live match not found' });
+    if (match.autoplayActive) return res.status(409).json({ message: 'Autoplay is active; manual decisions are disabled' });
+    if (match.status === 'admin_ended') return res.status(400).json({ message: 'Match was ended by admin' });
 
     authorizeDecision(match, req.user, 'batting');
 
@@ -331,6 +305,8 @@ router.post('/:id/decision/bowling', requireAuth, async (req, res) => {
   try {
     const match = await Match.findById(req.params.id);
     if (!match || !match.engineState) return res.status(404).json({ message: 'Live match not found' });
+    if (match.autoplayActive) return res.status(409).json({ message: 'Autoplay is active; manual decisions are disabled' });
+    if (match.status === 'admin_ended') return res.status(400).json({ message: 'Match was ended by admin' });
 
     authorizeDecision(match, req.user, 'bowling');
 
@@ -362,13 +338,16 @@ router.post('/:id/decision/bowling', requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/matches/:id/batter -> select incoming batsman
-router.post('/:id/batter', requireAuth, requireAdmin, async (req, res) => {
+// POST /api/matches/:id/batter -> batting representative selects incoming batsman
+router.post('/:id/batter', requireAuth, async (req, res) => {
   try {
     const match = await Match.findById(req.params.id);
     if (!match || !match.engineState) {
       return res.status(404).json({ message: 'Live match not found' });
     }
+    if (match.autoplayActive) return res.status(409).json({ message: 'Autoplay is active; manual selection is disabled' });
+    if (match.status === 'admin_ended') return res.status(400).json({ message: 'Match was ended by admin' });
+    authorizeDecision(match, req.user, 'batting');
     const prevVersion = match.engineState.version;
     const nextState = selectIncomingBatter(match.engineState, req.body.batterId);
 
@@ -380,7 +359,7 @@ router.post('/:id/batter', requireAuth, requireAdmin, async (req, res) => {
     if (!updated) return res.status(409).json({ message: 'Concurrent update conflict' });
 
     emitRefresh();
-    res.json({ matchId: updated._id, engineState: updated.engineState });
+    res.json({ matchId: updated._id, engineState: sanitizeEngineStateForClient(updated.engineState) });
   } catch (error) {
     if (error instanceof MatchEngineError) {
       return res.status(error.status).json({ message: error.message });
@@ -389,13 +368,16 @@ router.post('/:id/batter', requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-// POST /api/matches/:id/bowler -> select next bowler
-router.post('/:id/bowler', requireAuth, requireAdmin, async (req, res) => {
+// POST /api/matches/:id/bowler -> bowling representative selects next bowler
+router.post('/:id/bowler', requireAuth, async (req, res) => {
   try {
     const match = await Match.findById(req.params.id);
     if (!match || !match.engineState) {
       return res.status(404).json({ message: 'Live match not found' });
     }
+    if (match.autoplayActive) return res.status(409).json({ message: 'Autoplay is active; manual selection is disabled' });
+    if (match.status === 'admin_ended') return res.status(400).json({ message: 'Match was ended by admin' });
+    authorizeDecision(match, req.user, 'bowling');
     const prevVersion = match.engineState.version;
     const nextState = selectNextBowler(match.engineState, req.body.bowlerId);
 
@@ -407,12 +389,131 @@ router.post('/:id/bowler', requireAuth, requireAdmin, async (req, res) => {
     if (!updated) return res.status(409).json({ message: 'Concurrent update conflict' });
 
     emitRefresh();
-    res.json({ matchId: updated._id, engineState: updated.engineState });
+    res.json({ matchId: updated._id, engineState: sanitizeEngineStateForClient(updated.engineState) });
   } catch (error) {
     if (error instanceof MatchEngineError) {
       return res.status(error.status).json({ message: error.message });
     }
     res.status(500).json({ message: 'Failed to select bowler' });
+  }
+});
+
+function startAutoplayLoop(matchId) {
+  if (activeAutoplayJobs.has(matchId)) return false;
+  activeAutoplayJobs.add(matchId);
+
+  (async () => {
+    try {
+      let current = await Match.findById(matchId);
+      while (
+        activeAutoplayJobs.has(matchId) &&
+        current &&
+        current.engineState &&
+        current.autoplayActive &&
+        current.status !== 'completed' &&
+        current.status !== 'admin_ended'
+      ) {
+        const prevVersion = current.engineState.version;
+        const nextState = stepAutonomousMatch(current.engineState);
+        const update = buildMatchUpdate(nextState, current);
+        if (nextState.status === 'completed') {
+          update.autoplayActive = false;
+          update.potm = computePotm(nextState);
+        }
+        current = await Match.findOneAndUpdate(
+          {
+            _id: matchId,
+            autoplayActive: true,
+            status: { $nin: ['completed', 'admin_ended'] },
+            'engineState.version': prevVersion,
+          },
+          { $set: update },
+          { new: true }
+        );
+        if (!current) break;
+        emitRefresh();
+        if (nextState.status === 'completed') break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    } catch (err) {
+      console.error('Autoplay error:', err);
+      await Match.findByIdAndUpdate(matchId, { $set: { autoplayActive: false } }).catch(() => {});
+    } finally {
+      activeAutoplayJobs.delete(matchId);
+      emitRefresh();
+    }
+  })();
+
+  return true;
+}
+
+async function restoreAutoplayMatches() {
+  const stuck = await Match.find({
+    autoplayActive: true,
+    status: { $nin: ['completed', 'admin_ended'] },
+  }).select('_id');
+  for (const m of stuck) {
+    startAutoplayLoop(String(m._id));
+  }
+  if (stuck.length) {
+    console.log(`Restored ${stuck.length} autoplay match(es)`);
+  }
+}
+
+// POST /api/matches/:id/autoplay -> admin starts background autoplay from current state
+router.post('/:id/autoplay', requireAuth, requireAdmin, async (req, res) => {
+  const matchId = String(req.params.id);
+  if (activeAutoplayJobs.has(matchId)) {
+    return res.status(409).json({ message: 'Autoplay is already in progress for this match' });
+  }
+  const match = await Match.findById(matchId);
+  if (!match || !match.engineState) return res.status(404).json({ message: 'Live match not found' });
+  if (match.status === 'completed' || match.status === 'admin_ended') {
+    return res.status(400).json({ message: `Cannot autoplay a ${match.status} match` });
+  }
+  if (match.autoplayActive) {
+    return res.status(409).json({ message: 'Autoplay is already active' });
+  }
+
+  match.autoplayActive = true;
+  await match.save();
+  emitRefresh();
+  startAutoplayLoop(matchId);
+
+  res.json({ started: true, matchId, autoplayActive: true });
+});
+
+// POST /api/matches/:id/end -> admin terminates match at any point
+router.post('/:id/end', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const matchId = String(req.params.id);
+    activeAutoplayJobs.delete(matchId);
+
+    const match = await Match.findById(matchId);
+    if (!match || !match.engineState) return res.status(404).json({ message: 'Live match not found' });
+
+    const nextState = endMatchByAdmin(match.engineState);
+    const update = {
+      ...buildMatchUpdate(nextState, match),
+      status: 'admin_ended',
+      autoplayActive: false,
+      endedByAdmin: true,
+      winner: null,
+    };
+
+    const updated = await Match.findByIdAndUpdate(matchId, { $set: update }, { new: true });
+    emitRefresh();
+    res.json({
+      matchId: updated._id,
+      status: updated.status,
+      endedByAdmin: true,
+      engineState: sanitizeEngineStateForClient(updated.engineState),
+    });
+  } catch (error) {
+    if (error instanceof MatchEngineError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    res.status(500).json({ message: 'Failed to end match' });
   }
 });
 
@@ -435,4 +536,5 @@ router.get('/:id/scorecard', requireAuth, async (req, res) => {
   });
 });
 
+router.restoreAutoplayMatches = restoreAutoplayMatches;
 module.exports = router;

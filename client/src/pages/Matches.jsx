@@ -18,9 +18,6 @@ export default function Matches({ session, tick }) {
   const [initOpen, setInitOpen] = useState(false);
   const [tossWinner, setTossWinner] = useState('');
   const [tossDecision, setTossDecision] = useState('bat');
-  const [strikerId, setStrikerId] = useState('');
-  const [nonStrikerId, setNonStrikerId] = useState('');
-  const [openingBowlerId, setOpeningBowlerId] = useState('');
   const [initError, setInitError] = useState('');
   const [initializing, setInitializing] = useState(false);
   const [activeMatchId, setActiveMatchId] = useState(() => {
@@ -86,11 +83,6 @@ export default function Matches({ session, tick }) {
 
   const teamAObj = teams.find((t) => t._id === a) || null;
   const teamBObj = teams.find((t) => t._id === b) || null;
-  const batFirstIsA =
-    (tossWinner === a && tossDecision === 'bat') ||
-    (tossWinner === b && tossDecision === 'bowl');
-  const battingSquad = (batFirstIsA ? teamAObj?.squad : teamBObj?.squad) || [];
-  const bowlingSquad = (batFirstIsA ? teamBObj?.squad : teamAObj?.squad) || [];
 
   function openInitModal() {
     if (!a || !b || a === b) {
@@ -101,20 +93,13 @@ export default function Matches({ session, tick }) {
     setInitError('');
     setTossWinner(a);
     setTossDecision('bat');
-    setStrikerId('');
-    setNonStrikerId('');
-    setOpeningBowlerId('');
     setInitOpen(true);
   }
 
   async function handleInitLiveMatch(e) {
     e.preventDefault();
-    if (!tossWinner || !strikerId || !nonStrikerId || !openingBowlerId) {
-      setInitError('Please select toss winner, both openers, and opening bowler.');
-      return;
-    }
-    if (strikerId === nonStrikerId) {
-      setInitError('Striker and non-striker must be different players.');
+    if (!tossWinner) {
+      setInitError('Please select toss winner.');
       return;
     }
     setInitError('');
@@ -127,9 +112,6 @@ export default function Matches({ session, tick }) {
           teamB: b,
           tossWinner,
           tossDecision,
-          strikerId,
-          nonStrikerId,
-          openingBowlerId,
         },
       });
       setInitOpen(false);
@@ -276,12 +258,7 @@ export default function Matches({ session, tick }) {
               <label>Toss Winner:</label>
               <select
                 value={tossWinner}
-                onChange={(e) => {
-                  setTossWinner(e.target.value);
-                  setStrikerId('');
-                  setNonStrikerId('');
-                  setOpeningBowlerId('');
-                }}
+                onChange={(e) => setTossWinner(e.target.value)}
               >
                 {teamAObj && <option value={teamAObj._id}>{teamAObj.name}</option>}
                 {teamBObj && <option value={teamBObj._id}>{teamBObj.name}</option>}
@@ -289,47 +266,16 @@ export default function Matches({ session, tick }) {
               <label>Decision:</label>
               <select
                 value={tossDecision}
-                onChange={(e) => {
-                  setTossDecision(e.target.value);
-                  setStrikerId('');
-                  setNonStrikerId('');
-                  setOpeningBowlerId('');
-                }}
+                onChange={(e) => setTossDecision(e.target.value)}
               >
                 <option value="bat">Bat</option>
                 <option value="bowl">Bowl</option>
               </select>
             </div>
 
-            <div className="lmr-select-row">
-              <label>Opening Striker:</label>
-              <select value={strikerId} onChange={(e) => setStrikerId(e.target.value)}>
-                <option value="">Select striker...</option>
-                {battingSquad.map((p) => (
-                  <option key={p._id} value={p._id}>{p.name} ({p.role})</option>
-                ))}
-              </select>
-
-              <label>Non-Striker:</label>
-              <select value={nonStrikerId} onChange={(e) => setNonStrikerId(e.target.value)}>
-                <option value="">Select non-striker...</option>
-                {battingSquad
-                  .filter((p) => p._id !== strikerId)
-                  .map((p) => (
-                    <option key={p._id} value={p._id}>{p.name} ({p.role})</option>
-                  ))}
-              </select>
-            </div>
-
-            <div className="lmr-select-row">
-              <label>Opening Bowler:</label>
-              <select value={openingBowlerId} onChange={(e) => setOpeningBowlerId(e.target.value)}>
-                <option value="">Select bowler...</option>
-                {bowlingSquad.map((p) => (
-                  <option key={p._id} value={p._id}>{p.name} ({p.role})</option>
-                ))}
-              </select>
-            </div>
+            <p className="lmr-muted" style={{ margin: '8px 0' }}>
+              Team representatives will select their opening batters and bowler inside the Live Match Room.
+            </p>
 
             {initError && <div className="lmr-error" role="alert">{initError}</div>}
 
