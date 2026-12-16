@@ -9,6 +9,25 @@ const matchSchema = new mongoose.Schema(
     teamB: { type: ObjectId, ref: 'Team' },
     tournament: { type: ObjectId, ref: 'Tournament', default: null },
     stage: { type: String, default: 'friendly' },
+    status: {
+      type: String,
+      enum: ['live', 'paused', 'innings_break', 'completed'],
+      default: 'completed',
+    },
+    representatives: {
+      teamA: {
+        userId: { type: ObjectId, ref: 'User', default: null },
+        username: { type: String, default: null },
+      },
+      teamB: {
+        userId: { type: ObjectId, ref: 'User', default: null },
+        username: { type: String, default: null },
+      },
+    },
+    tossWinner: { type: ObjectId, ref: 'Team', default: null },
+    tossDecision: { type: String, enum: ['bat', 'bowl', null], default: null },
+    currentInnings: { type: Number, default: 1 },
+    target: { type: Number, default: null },
     batFirst: String, // 'A' or 'B'
     scoreA: score,
     scoreB: score,
@@ -16,6 +35,7 @@ const matchSchema = new mongoose.Schema(
     summary: String,
     potm: String,
     ratings: Mixed,
+    engineState: { type: Mixed, default: null },
   },
   { timestamps: true }
 );

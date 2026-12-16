@@ -445,7 +445,7 @@ function init(httpServer) {
   io.use(async (socket, next) => {
     try {
       const token =
-        getCookie(socket.handshake.headers?.cookie, 'token') || socket.handshake.auth?.token;
+        socket.handshake.auth?.token || getCookie(socket.handshake.headers?.cookie, 'token');
       socket.user = await authenticate(token);
       next();
     } catch (err) {

@@ -19,7 +19,7 @@ async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization || '';
     const bearer = header.startsWith('Bearer ') ? header.slice(7) : null;
-    const token = req.cookies?.token || bearer;
+    const token = bearer || req.cookies?.token;
     req.user = await authenticate(token);
     next();
   } catch {
